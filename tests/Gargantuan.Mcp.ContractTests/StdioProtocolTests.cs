@@ -40,8 +40,9 @@ public sealed class StdioProtocolTests
         string ServerAssembly = Path.Combine(AppContext.BaseDirectory, "Gargantuan.Mcp.dll");
         for (int Attempt = 0; Attempt < 3; Attempt++)
         {
-            ProcessStartInfo StartInfo = new("dotnet", $"\"{ServerAssembly}\"")
+            ProcessStartInfo StartInfo = new(DotNetHost())
             {
+                ArgumentList = { ServerAssembly },
                 UseShellExecute = false,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
@@ -157,6 +158,27 @@ public sealed class StdioProtocolTests
         Assert.Equal("PermissionDenied", Denied.StructuredContent!.Value.GetProperty("Error").GetProperty("Code").GetString());
     }
 
+    // Resolve the running test framework's host before launching the SDK transport.
+    // A bare command may invoke Windows shell resolution with a different PATH.
+    private static string DotNetHost()
+    {
+        string Host = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+        string Runtime = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+        string HostPath = Path.GetFullPath(Path.Combine(Runtime, "..", "..", "..", Host));
+        if (File.Exists(HostPath)) return HostPath;
+        string Architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString().ToUpperInvariant();
+        foreach (string Key in new[] { $"DOTNET_ROOT_{Architecture}", "DOTNET_ROOT" })
+        {
+            string? Root = Environment.GetEnvironmentVariable(Key);
+            if (!string.IsNullOrEmpty(Root) && Path.IsPathFullyQualified(Root))
+            {
+                HostPath = Path.Combine(Root, Host);
+                if (File.Exists(HostPath)) return HostPath;
+            }
+        }
+        throw new FileNotFoundException("Could not locate the dotnet host for the contract test runtime.");
+    }
+
     private static Task<McpClient> StartClientAsync(IList<string> ServerArguments)
     {
         string ServerAssembly = Path.Combine(AppContext.BaseDirectory, "Gargantuan.Mcp.dll");
@@ -165,7 +187,7 @@ public sealed class StdioProtocolTests
         StdioClientTransport Transport = new(new StdioClientTransportOptions
         {
             Name = "Gargantuan MCP contract server",
-            Command = "dotnet",
+            Command = DotNetHost(),
             Arguments = Arguments,
             ShutdownTimeout = TimeSpan.FromSeconds(1),
         });
