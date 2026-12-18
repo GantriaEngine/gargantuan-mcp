@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -39,11 +40,15 @@ public sealed class StudioGargantuanAdapter : IGargantuanAdapter
                 StudioBridgeCapability.ProjectWrite => AdapterCapability.ProjectWrite,
                 StudioBridgeCapability.ScriptInspection => AdapterCapability.ScriptInspection,
                 StudioBridgeCapability.ScriptWrite => AdapterCapability.ScriptWrite,
+                StudioBridgeCapability.CreatorWrite => AdapterCapability.CreatorWrite,
                 _ => throw new GargantuanAdapterException(GargantuanErrorCode.InternalError, "Studio advertised an unsupported capability."),
             });
         }
 
-        Descriptor = new AdapterDescriptor("StudioGargantuanAdapter", Version, Capabilities, false);
+        Descriptor = new AdapterDescriptor("StudioGargantuanAdapter", Version, Capabilities.ToFrozenSet(), false)
+        {
+            SupportedMethods = Session.SupportedMethods?.ToFrozenSet(StringComparer.Ordinal),
+        };
     }
 
     public AdapterDescriptor Descriptor { get; }
@@ -72,6 +77,85 @@ public sealed class StudioGargantuanAdapter : IGargantuanAdapter
         {
             throw new GargantuanAdapterException(GargantuanErrorCode.InternalError, "Studio session negotiation failed.", Exception);
         }
+    }
+
+    public Task<CreatorActionResult> CreatorActionAsync(CreatorActionRequest Request, CancellationToken CancellationToken)
+    {
+        RequireCapability(AdapterCapability.ProjectWrite);
+        RequireCapability(AdapterCapability.CreatorWrite);
+        if (!Descriptor.Supports("CreatorAction"))
+            throw Error(GargantuanErrorCode.CommandUnavailable, "Studio does not offer creator actions.");
+        ValidateCreatorAction(Request);
+        return InvokeAsync(AdapterCapability.CreatorWrite, async () =>
+        {
+            var Result = await Client.CreatorActionAsync(Request, CancellationToken).ConfigureAwait(false);
+            if (Result.Operation != Request.Operation || !CreatorDocument(Result.Document) ||
+                (Request.Document != null && Result.Document != Request.Document) ||
+                Result.Revision is < 1 or > 9_007_199_254_740_991 ||
+                Result.Data.ValueKind == JsonValueKind.Undefined ||
+                Encoding.UTF8.GetByteCount(Result.Data.GetRawText()) > McpLimits.MaximumResponseBytes)
+                throw BridgeContractError("Studio returned an invalid creator receipt.");
+            ValidateCreatorData(Result.Data, 0);
+            return Result;
+        }, CancellationToken);
+    }
+
+    private static bool CreatorDocument(string? Value)
+    {
+        const string Prefix = "gtn-studio-project-";
+        return Value != null && Value.Length == Prefix.Length + 32 &&
+            Value.StartsWith(Prefix, StringComparison.Ordinal) &&
+            Value[Prefix.Length..].All(char.IsAsciiHexDigitLower);
+    }
+
+    private static void ValidateCreatorAction(CreatorActionRequest Request)
+    {
+        bool Discover = Request.Operation == "Discover";
+        if (Discover ? Request.Document != null || Request.ExpectedRevision != null :
+            !CreatorDocument(Request.Document) || Request.ExpectedRevision is null or < 1 or > 9_007_199_254_740_991)
+            throw Error(GargantuanErrorCode.InvalidArgument, "Use Discover alone, then supply its Document and the current positive ExpectedRevision.");
+        bool ValidKey = Request.Key is { Length: > 0 and <= 48 } &&
+            Request.Key.All(C => char.IsAsciiLetterOrDigit(C) || C is '_' or '-');
+        bool Accept = Request.Operation switch
+        {
+            "Discover" or "Inspect" => Request.Key == null || ValidKey,
+            "Import" or "Place" or "Look" or "View" or "Input" => ValidKey,
+            "Duplicate" or "Remove" or "Undo" or "Redo" or "Save" or "Capture" or
+                "Play" or "Messages" or "Stop" or "Package" or "Status" => Request.Key == null,
+            _ => false,
+        };
+        if (!Accept)
+            throw Error(GargantuanErrorCode.InvalidArgument, "Unknown creator operation or invalid Key. Use a catalog identifier, never a path.");
+        static bool InWorld(double? Number) => Number is >= -1000 and <= 1000;
+        if (Request.Operation == "Place" ? !InWorld(Request.X) || !InWorld(Request.Y) || !InWorld(Request.Z) :
+            Request.X != null || Request.Y != null || Request.Z != null)
+            throw Error(GargantuanErrorCode.InvalidArgument, "Only Place takes X, Y and Z. Supply all three in the range -1000 to 1000.");
+    }
+
+    private static void ValidateCreatorData(JsonElement Value, int Depth)
+    {
+        if (Depth > 12)
+            throw BridgeContractError("Studio returned an excessively nested creator receipt.");
+        if (Value.ValueKind == JsonValueKind.Array)
+        {
+            if (Value.GetArrayLength() > 256)
+                throw BridgeContractError("Studio returned too many items in a creator receipt.");
+            foreach (var Entry in Value.EnumerateArray()) ValidateCreatorData(Entry, Depth + 1);
+        }
+        else if (Value.ValueKind == JsonValueKind.Object)
+        {
+            HashSet<string> Fields = new(StringComparer.OrdinalIgnoreCase);
+            foreach (var Pair in Value.EnumerateObject())
+            {
+                if (Fields.Count >= 128 || Pair.Name.Length is 0 or > 64 || !Fields.Add(Pair.Name) ||
+                    Pair.Name.ToUpperInvariant() is "TOKEN" or "PIPE" or "PIPENAME" or "SESSIONID" or
+                        "SLOT" or "GENERATION" or "PATH" or "SOURCE" or "CREDENTIAL")
+                    throw BridgeContractError("Studio returned an unsupported creator receipt field.");
+                ValidateCreatorData(Pair.Value, Depth + 1);
+            }
+        }
+        else if (Value.ValueKind == JsonValueKind.String && Value.GetString()!.Length > McpLimits.MaximumStringLength)
+            throw BridgeContractError("Studio returned an oversized creator receipt field.");
     }
 
     public Task<ProjectInfo> GetProjectInfoAsync(CancellationToken CancellationToken) => InvokeAsync(

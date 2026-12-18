@@ -16,11 +16,12 @@ The implementation must not give MCP an `EditorHostClient`, DataModel access, en
 
 ## Exact semantic method set
 
-One bridge instance represents one already-negotiated Studio session and implements only these methods:
+A session implements a subset of the methods below. In version 2 a gateway may return `SupportedMethods`, a case-sensitive array of at most 64 unique ASCII alphanumeric method names of length 1-64. The live client fails closed on malformed lists. An empty array offers no tools. A legacy v2 response omitting this field retains the earlier capability mapping and cannot opt into `CreatorAction`. Unknown names grant no methods. Capabilities must be canonical enum names.
 
 | Method | Studio-side source and required behavior |
 | --- | --- |
 | `DescribeSessionAsync` | Return a bounded immutable session ID, bridge name/version, and capabilities derived from trusted Studio/session state. Project data, Luau, UI state, and MCP input cannot add capabilities. |
+| `CreatorActionAsync` | Require explicit method plus live CreatorWrite and ProjectWrite. Route one closed operation through Studio. See [Creator actions](ToolReference.md#creator-actions). |
 | `GetProjectInfoAsync` | Read the active Studio session/document projection: project identity/name, generation-safe root ID, root class, authoritative project revision, and active schema version/generation. |
 | `ListInstancesAsync` | Read `StudioDocument` only. Apply ancestor, depth, exact class, and substring-name filters; cap candidates; sort deterministically by depth then native ObjectId; validate expected snapshot version; return only the requested offset/limit window. |
 | `GetInstanceAsync` | Resolve one live generation-safe ID in `StudioDocument`; return bounded name/class/parent, reflected property values, attributes, tags, and optional custom schema identity. A dead or replaced generation is `StaleIdentity`. |
@@ -40,7 +41,7 @@ One bridge instance represents one already-negotiated Studio session and impleme
 | `CreateScriptAsync` | Require ProjectWrite plus ScriptWrite; validate schema-derived script class, parent, name/source bounds, and optional project revision; atomically attach name, initial source, and parent in one authoritative transaction. |
 | `SetScriptSourceAsync` | Require ProjectWrite plus ScriptWrite; reject dirty local buffers; replace exact source using mandatory Engine source revision and optional project revision; reconcile open tabs and return bounded diagnostics. |
 
-There is no generic execute/reflection/journal method and no script execution, Play, viewport, arbitrary filesystem, Save As, shell, process, network, secret, trust-state, or native-memory operation. Script deletion remains ordinary `instance.delete` with DestructiveWrite.
+There is no generic execute/reflection/journal method and no arbitrary script execution, raw viewport channel, arbitrary filesystem, Save As, shell, process, network, secret, trust-state, or native-memory operation. Script deletion remains ordinary `instance.delete` with DestructiveWrite.
 
 ## Identity and session lifecycle
 

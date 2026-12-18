@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Gargantuan.Mcp.Contracts;
 
 namespace Gargantuan.Mcp.Studio;
 
@@ -12,6 +13,7 @@ public enum StudioBridgeCapability
     ProjectWrite,
     ScriptInspection,
     ScriptWrite,
+    CreatorWrite,
 }
 
 public enum StudioBridgeErrorCode
@@ -64,7 +66,8 @@ public sealed record StudioSessionDescriptor(
     string SessionId,
     string Name,
     string Version,
-    IReadOnlySet<StudioBridgeCapability> Capabilities);
+    IReadOnlySet<StudioBridgeCapability> Capabilities,
+    IReadOnlySet<string>? SupportedMethods = null);
 
 public sealed record StudioProjectInfo(
     string ProjectId,
@@ -221,6 +224,7 @@ public sealed record StudioScriptWriteResult(
 public interface IStudioSessionClient
 {
     Task<StudioSessionDescriptor> DescribeSessionAsync(CancellationToken CancellationToken);
+    Task<CreatorActionResult> CreatorActionAsync(CreatorActionRequest Request, CancellationToken CancellationToken);
     Task<StudioProjectInfo> GetProjectInfoAsync(CancellationToken CancellationToken);
     Task<StudioPage<StudioInstanceSummary>> ListInstancesAsync(StudioListInstancesRequest Request, CancellationToken CancellationToken);
     Task<StudioInstanceDetails> GetInstanceAsync(StudioObjectIdentity Id, CancellationToken CancellationToken);

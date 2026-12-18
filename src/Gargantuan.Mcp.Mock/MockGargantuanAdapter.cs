@@ -125,6 +125,9 @@ public sealed class MockGargantuanAdapter : IGargantuanAdapter
     public Task<ProjectWriteResult> SetPropertyAsync(SetPropertyRequest Request, CancellationToken CancellationToken) =>
         UnsupportedProjectWrite<ProjectWriteResult>(CancellationToken);
 
+    public Task<CreatorActionResult> CreatorActionAsync(CreatorActionRequest Request, CancellationToken CancellationToken) =>
+        UnsupportedProjectWrite<CreatorActionResult>(CancellationToken);
+
     public Task<ProjectWriteResult> SaveProjectAsync(ProjectRevisionRequest Request, CancellationToken CancellationToken) =>
         UnsupportedProjectWrite<ProjectWriteResult>(CancellationToken);
 

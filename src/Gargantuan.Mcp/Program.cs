@@ -10,6 +10,7 @@ using ModelContextProtocol.Server;
 bool AllowStudioLocalWrite = args.Contains("--allow-studio-local-write", StringComparer.Ordinal);
 bool AllowProjectWrite = args.Contains("--allow-project-write", StringComparer.Ordinal);
 bool AllowDestructiveWrite = args.Contains("--allow-destructive-write", StringComparer.Ordinal);
+bool AllowCreatorWrite = args.Contains("--allow-creator-write", StringComparer.Ordinal);
 bool AllowScriptWrite = args.Contains("--allow-script-write", StringComparer.Ordinal);
 if (AllowScriptWrite && !AllowProjectWrite)
 {
@@ -25,6 +26,13 @@ try
 catch (ArgumentException Exception)
 {
     Console.Error.WriteLine($"[MCP:Startup] {Exception.Message}");
+    Environment.ExitCode = 2;
+    return;
+}
+
+if (AllowCreatorWrite && (!AllowProjectWrite || StudioBridgeDescriptorPath is null))
+{
+    Console.Error.WriteLine("[MCP:Startup] --allow-creator-write requires --allow-project-write and --studio-bridge-descriptor.");
     Environment.ExitCode = 2;
     return;
 }
@@ -65,7 +73,8 @@ LocalToolPolicy Policy = new(
     AllowStudioLocalWrite,
     AllowProjectWrite,
     AllowDestructiveWrite,
-    AllowScriptWrite);
+    AllowScriptWrite,
+    AllowCreatorWrite);
 Builder.Services.AddSingleton<IGargantuanAdapter>(Adapter);
 Builder.Services.AddSingleton(Policy);
 Builder.Services.AddSingleton<ToolExecutor>();
@@ -77,23 +86,42 @@ Builder.Services.AddSingleton<ScriptReadTools>();
 IMcpServerBuilder McpBuilder = Builder.Services.AddMcpServer(Options => Options.ProtocolVersion = "2026-07-28")
     .WithStdioServerTransport();
 
-if (ToolRegistrationPolicy.CanAdvertiseReadTools(Adapter.Descriptor, Policy))
-    McpBuilder.WithTools<McpReadTools>();
+// Register only the intersection of explicitly offered methods, capabilities and local grants.
+void Register<T>(string Method) where T : class
+{
+    if (ToolRegistrationPolicy.CanAdvertiseMethod(Adapter.Descriptor, Policy, Method))
+        McpBuilder.WithTools<T>();
+}
 
-if (ToolRegistrationPolicy.CanAdvertiseSelectionWrite(Adapter.Descriptor, Policy))
-    McpBuilder.WithTools<McpStudioTools>();
+Register<McpGetProjectInfoTool>("GetProjectInfo");
+Register<McpListInstancesTool>("ListInstances");
+Register<McpGetInstanceTool>("GetInstance");
+Register<McpGetChildrenTool>("GetChildren");
+Register<McpListClassesTool>("ListClasses");
+Register<McpGetClassTool>("GetClass");
+Register<McpGetSelectionTool>("GetSelection");
+Register<McpSetSelectionTool>("SetSelection");
+Register<McpCreateInstanceTool>("CreateInstance");
+Register<McpDuplicateInstanceTool>("DuplicateInstance");
+Register<McpReparentInstanceTool>("ReparentInstance");
+Register<McpSetPropertyTool>("SetProperty");
+Register<McpSaveProjectTool>("SaveProject");
+Register<McpUndoTool>("Undo");
+Register<McpRedoTool>("Redo");
+Register<McpGetScriptSourceTool>("GetScriptSource");
+Register<McpCreateScriptTool>("CreateScript");
+Register<McpSetScriptSourceTool>("SetScriptSource");
+Register<McpDeleteInstanceTool>("DeleteInstance");
+Register<McpCreatorActionTool>("CreatorAction");
 
-if (ToolRegistrationPolicy.CanAdvertiseProjectWrite(Adapter.Descriptor, Policy))
-    McpBuilder.WithTools<McpProjectWriteTools>();
-
-if (ToolRegistrationPolicy.CanAdvertiseScriptRead(Adapter.Descriptor, Policy))
-    McpBuilder.WithTools<McpScriptReadTools>();
-
-if (ToolRegistrationPolicy.CanAdvertiseScriptWrite(Adapter.Descriptor, Policy))
-    McpBuilder.WithTools<McpScriptWriteTools>();
-
-if (ToolRegistrationPolicy.CanAdvertiseDestructiveWrite(Adapter.Descriptor, Policy))
-    McpBuilder.WithTools<McpDestructiveWriteTools>();
+McpBuilder.WithRequestFilters(Filters => Filters.AddCallToolFilter(Next => async (Context, CancellationToken) =>
+{
+    if (Context.Params is { Name: "creator.action", Arguments: { } Arguments } &&
+        Arguments.Keys.Any(Key => Key is not ("Operation" or "Document" or "ExpectedRevision" or "Key" or "X" or "Y" or "Z")))
+        return ToolExecutor.ToMcpResult(ToolResponse<CreatorActionResult>.Fail(
+            GargantuanErrorCode.InvalidArgument, "The creator request contains an unsupported field."));
+    return await Next(Context, CancellationToken);
+}));
 
 IHost ServerHost = Builder.Build();
 try

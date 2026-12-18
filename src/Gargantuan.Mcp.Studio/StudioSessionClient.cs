@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.IO.Pipes;
 using System.Security.Cryptography;
 using System.Text;
@@ -45,6 +46,7 @@ public sealed class StudioSessionClient : IStudioSessionClient, IAsyncDisposable
     private readonly ConcurrentDictionary<int, NamedPipeClientStream> ActivePipes = new();
     private int NextPipeId;
     private int Disposed;
+    private StudioSessionDescriptor? Session;
 
     private StudioSessionClient(StudioBridgeDescriptor Descriptor)
     {
@@ -76,10 +78,38 @@ public sealed class StudioSessionClient : IStudioSessionClient, IAsyncDisposable
         HashSet<StudioBridgeCapability> Capabilities = [];
         foreach (string Value in Wire.Capabilities)
         {
-            if (!Enum.TryParse(Value, false, out StudioBridgeCapability Capability) || !Capabilities.Add(Capability))
+            if (!Enum.TryParse(Value, false, out StudioBridgeCapability Capability) ||
+                !Enum.IsDefined(Capability) || Capability.ToString() != Value || !Capabilities.Add(Capability))
                 throw ContractError("Studio returned an invalid capability set.");
         }
-        return new StudioSessionDescriptor(SessionId, Name, Version, Capabilities);
+        FrozenSet<string>? Methods = null;
+        if (Wire.SupportedMethods.ValueKind != JsonValueKind.Undefined)
+        {
+            if (Wire.SupportedMethods.ValueKind != JsonValueKind.Array || Wire.SupportedMethods.GetArrayLength() > 64)
+                throw ContractError("Studio returned an invalid method set.");
+            HashSet<string> Offered = new(StringComparer.Ordinal);
+            foreach (JsonElement Item in Wire.SupportedMethods.EnumerateArray())
+            {
+                if (Item.ValueKind != JsonValueKind.String || Item.GetString() is not { Length: > 0 and <= MaximumMethodLength } Method ||
+                    !Method.All(char.IsAsciiLetterOrDigit) || !Offered.Add(Method))
+                    throw ContractError("Studio returned an invalid method name.");
+            }
+            Methods = Offered.ToFrozenSet(StringComparer.Ordinal);
+        }
+        var Confirmed = new StudioSessionDescriptor(SessionId, Name, Version, Capabilities.ToFrozenSet(), Methods);
+        return Interlocked.CompareExchange(ref Session, Confirmed, null) ?? Confirmed;
+    }
+
+    public Task<CreatorActionResult> CreatorActionAsync(CreatorActionRequest Request, CancellationToken CancellationToken)
+    {
+        JsonObject Parameters = new() { ["Operation"] = Request.Operation };
+        if (Request.Document is { } Document) Parameters["Document"] = Document;
+        if (Request.ExpectedRevision is { } Revision) Parameters["ExpectedRevision"] = Revision;
+        if (Request.Key is { } Key) Parameters["Key"] = Key;
+        if (Request.X is { } X) Parameters["X"] = X;
+        if (Request.Y is { } Y) Parameters["Y"] = Y;
+        if (Request.Z is { } Z) Parameters["Z"] = Z;
+        return InvokeAsync<CreatorActionResult>("CreatorAction", Parameters, CancellationToken);
     }
 
     public Task<StudioProjectInfo> GetProjectInfoAsync(CancellationToken CancellationToken) =>
@@ -241,6 +271,13 @@ public sealed class StudioSessionClient : IStudioSessionClient, IAsyncDisposable
         if (string.IsNullOrWhiteSpace(Method) || Method.Length > MaximumMethodLength)
             throw new ArgumentException("The Studio bridge method is invalid.", nameof(Method));
 
+        if (Method != "DescribeSession" && Session?.SupportedMethods is { } Methods && !Methods.Contains(Method))
+            throw new StudioBridgeException(StudioBridgeErrorCode.CommandUnavailable, "This Studio session does not offer that method.");
+        if (Method == "CreatorAction" && (Session is not { } Active || Active.SupportedMethods?.Contains(Method) != true ||
+            !Active.Capabilities.Contains(StudioBridgeCapability.CreatorWrite) ||
+            !Active.Capabilities.Contains(StudioBridgeCapability.ProjectWrite)))
+            throw new StudioBridgeException(StudioBridgeErrorCode.PermissionDenied, "Studio did not grant creator operations.");
+
         using CancellationTokenSource RequestLifetime = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, Lifetime.Token);
         RequestLifetime.CancelAfter(RequestDeadline);
         bool Acquired = false;
@@ -339,7 +376,8 @@ public sealed class StudioSessionClient : IStudioSessionClient, IAsyncDisposable
         if (!Response.Ok)
         {
             if (Response.Result is not null || Response.Error is null ||
-                !Enum.TryParse(Response.Error.Code, false, out StudioBridgeErrorCode Code))
+                !Enum.TryParse(Response.Error.Code, false, out StudioBridgeErrorCode Code) ||
+                !Enum.IsDefined(Code) || Code.ToString() != Response.Error.Code)
                 throw ContractError("Studio returned an invalid error envelope.");
             string Message = Code == StudioBridgeErrorCode.InternalError
                 ? "The Studio bridge request failed."
@@ -567,6 +605,7 @@ public sealed class StudioSessionClient : IStudioSessionClient, IAsyncDisposable
         public required string Name { get; init; }
         public required string Version { get; init; }
         public required string[] Capabilities { get; init; }
+        public JsonElement SupportedMethods { get; init; }
     }
 
     private sealed class WireResponse

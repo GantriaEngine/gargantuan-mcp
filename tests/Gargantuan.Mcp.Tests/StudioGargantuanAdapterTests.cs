@@ -508,6 +508,81 @@ public sealed class StudioGargantuanAdapterTests
             new LocalToolPolicy(AllowProjectWrite: true, AllowDestructiveWrite: true)));
     }
 
+    private const string CreatorProject = "gtn-studio-project-0123456789abcdef0123456789abcdef";
+    private static readonly LocalToolPolicy CreatorPolicy = new(AllowProjectWrite: true, AllowCreatorWrite: true);
+
+    [Fact]
+    public async Task PartialStudioMethodListRestrictsLocalDiscovery()
+    {
+        var Methods = new HashSet<string> { "GetProjectInfo", "CreateInstance", "CreatorAction" };
+        var Client = new FakeStudioSessionClient(FakeStudioSessionClient.AllCapabilities, Methods: Methods);
+        var Adapter = await StudioGargantuanAdapter.CreateAsync(Client);
+        bool Offered(string Method) => ToolRegistrationPolicy.CanAdvertiseMethod(Adapter.Descriptor, CreatorPolicy, Method);
+        Assert.True(Offered("GetProjectInfo"));
+        Assert.True(Offered("CreateInstance"));
+        Assert.True(Offered("CreatorAction"));
+        Assert.False(Offered("SaveProject"));
+        Assert.False(Offered("ListInstances"));
+        Assert.False(Offered("SetSelection"));
+        Assert.False(Offered("SetProperty"));
+        Assert.False(Offered("GetScriptSource"));
+        Assert.False(Offered("RunCommand"));
+        Assert.False(ToolRegistrationPolicy.CanAdvertiseMethod(Adapter.Descriptor, new LocalToolPolicy(AllowProjectWrite: true), "CreatorAction"));
+        Assert.False(ToolRegistrationPolicy.CanAdvertiseMethod(Adapter.Descriptor, new LocalToolPolicy(AllowCreatorWrite: true), "CreatorAction"));
+        var Legacy = await StudioGargantuanAdapter.CreateAsync(new FakeStudioSessionClient(FakeStudioSessionClient.AllCapabilities));
+        Assert.False(ToolRegistrationPolicy.CanAdvertiseMethod(Legacy.Descriptor, CreatorPolicy, "CreatorAction"));
+        Assert.True(ToolRegistrationPolicy.CanAdvertiseMethod(Legacy.Descriptor, CreatorPolicy, "GetProjectInfo"));
+    }
+
+    [Fact]
+    public async Task CreatorActionsAreBoundedDocumentScopedAndShareTheWriter()
+    {
+        var Client = new FakeStudioSessionClient(FakeStudioSessionClient.AllCapabilities,
+            Methods: new HashSet<string> { "CreatorAction" });
+        var Adapter = await StudioGargantuanAdapter.CreateAsync(Client);
+        var Executor = new ToolExecutor(NullLogger<ToolExecutor>.Instance);
+        var Tools = new ProjectWriteTools(Adapter, Executor, CreatorPolicy);
+        var Denied = new ProjectWriteTools(Adapter, Executor, new LocalToolPolicy(AllowProjectWrite: true));
+        Assert.Equal("PermissionDenied", (await Denied.CreatorAction(new("Discover"))).Error?.Code);
+        Assert.Equal("PermissionDenied", (await Tools.CreatorAction(new("Remove", CreatorProject, 1))).Error?.Code);
+        CreatorActionRequest[] Invalid = [
+            new("Discover", CreatorProject), new("Place", CreatorProject, 1, "Tower", 1, 2),
+            new("Import", CreatorProject, 1, "../tower"), new("View", CreatorProject, 1, new string('X', 49)),
+            new("Save", CreatorProject, 1, "Other"), new("Inspect", CreatorProject, 0),
+            new("Capture", CreatorProject.ToUpperInvariant(), 2), new("Input", CreatorProject, 1),
+            new("Shell", CreatorProject, 1), new("Look", CreatorProject, 1, "Sunset", X: 3),
+            new("Place", CreatorProject, 1, "Tree", 0, double.NaN, 0),
+            new("Place", CreatorProject, 1, "Tree", 0, -1001, 0),
+            new("Play", CreatorProject, 9_007_199_254_740_992L), new("Package"),
+        ];
+        foreach (var Request in Invalid)
+            Assert.Equal("InvalidArgument", (await Tools.CreatorAction(Request)).Error?.Code);
+        Assert.Equal(0, Client.CreatorCalls);
+        var Discover = await Tools.CreatorAction(new("Discover", Key: "Tower"));
+        Assert.Equal(CreatorProject, Discover.Result?.Document);
+        var Place = await Tools.CreatorAction(new("Place", CreatorProject, 1, "tree_01", -1000, 0.5, 1000));
+        Assert.True(Place.Success);
+        Assert.Equal(2, Client.CreatorCalls);
+        Client.CreatorOperation = (Request, Token) => Task.FromResult(new CreatorActionResult(
+            CreatorProject, 2, Request.Operation, JsonSerializer.SerializeToElement(new { Slot = 42 })));
+        Assert.Equal("InternalError", (await Tools.CreatorAction(new("Inspect", CreatorProject, 2))).Error?.Code);
+        Client.CreatorOperation = (Request, Token) => Task.FromException<CreatorActionResult>(
+            new StudioBridgeException(StudioBridgeErrorCode.StaleIdentity, "Old document."));
+        Assert.Equal("StaleIdentity", (await Tools.CreatorAction(new("Status", CreatorProject, 2))).Error?.Code);
+        Client.CreatorOperation = async (Request, Token) =>
+        {
+            await Task.Delay(Timeout.Infinite, Token);
+            throw new InvalidOperationException();
+        };
+        using var Canceled = new CancellationTokenSource();
+        var InFlight = Tools.CreatorAction(new("Play", CreatorProject, 2), Canceled.Token);
+        Assert.Equal("ResourceLimit", (await Tools.Save(2)).Error?.Code);
+        Canceled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => InFlight);
+        Client.CreatorOperation = null;
+        Assert.True((await Tools.CreatorAction(new("Status", CreatorProject, 2))).Success);
+    }
+
     private sealed class FakeStudioSessionClient : IStudioSessionClient
     {
         private static readonly StudioObjectIdentity RootId = new(1, 7);
@@ -529,9 +604,9 @@ public sealed class StudioGargantuanAdapterTests
             new(RootId, "ModuleScript", 5, 18, true, false,
                 [new("LuauSyntax", "Expected expression.", 1, 7)]);
 
-        public FakeStudioSessionClient(IReadOnlySet<StudioBridgeCapability> Capabilities, string SessionId = "fake-session-1")
+        public FakeStudioSessionClient(IReadOnlySet<StudioBridgeCapability> Capabilities, string SessionId = "fake-session-1", IReadOnlySet<string>? Methods = null)
         {
-            Descriptor = new(SessionId, "DeterministicFakeStudioBridge", "2A-test", Capabilities);
+            Descriptor = new(SessionId, "DeterministicFakeStudioBridge", "2A-test", Capabilities, Methods);
         }
 
         public Exception? GetProjectFailure { get; set; }
@@ -559,6 +634,17 @@ public sealed class StudioGargantuanAdapterTests
         {
             CancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(Descriptor);
+        }
+
+        public int CreatorCalls { get; private set; }
+        public Func<CreatorActionRequest, CancellationToken, Task<CreatorActionResult>>? CreatorOperation { get; set; }
+
+        public Task<CreatorActionResult> CreatorActionAsync(CreatorActionRequest Request, CancellationToken CancellationToken)
+        {
+            CreatorCalls++;
+            return CreatorOperation?.Invoke(Request, CancellationToken) ??
+                Task.FromResult(new CreatorActionResult(CreatorProject, Request.ExpectedRevision ?? 1,
+                    Request.Operation, JsonSerializer.SerializeToElement(new { Ready = true })));
         }
 
         public Task<StudioProjectInfo> GetProjectInfoAsync(CancellationToken CancellationToken)

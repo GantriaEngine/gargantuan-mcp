@@ -1,4 +1,8 @@
-# MCP Architecture — ScriptWrite Foundation
+# MCP architecture and private creator extension
+
+The default composition remains mock-backed. In live mode `CanAdvertiseMethod` checks each bridge operation before registration. A partial Studio descriptor can enable project and selection reads independently of hierarchy and schema access. A restricted write surface cannot advertise a generic save, delete or script tool unless the corresponding method is present. The immutable method set is checked again before opening each pipe.
+
+The creator extension uses `CreatorActionAsync` on the same adapter and authenticated session. It requires `ProjectWrite`, `CreatorWrite`, an explicit `CreatorAction` method and local opt-in to both grants. Removal requires the additional destructive switch. Requests share the existing single writer with script and project writes. Studio controls the project, approved library files, selected target, camera, Play, inputs and package destination. The tool cannot replace these owners. See [request and receipt bounds](../ToolReference.md#creator-actions). The ordinary ScriptWrite surface and standalone mock do not acquire creator access.
 
 ## Ownership and boundary
 
@@ -36,7 +40,7 @@ The default and only transport is stdio through official C# SDK 2.0.0, pinned to
 
 ## Tools, capabilities, and policy
 
-Tools are grouped as Read, StudioLocalWrite, ProjectWrite, ScriptWrite,
+Tools are grouped as Read, StudioLocalWrite, ProjectWrite, CreatorWrite, ScriptWrite,
 DestructiveWrite, and Execution. Reads default to Allow; StudioLocalWrite and
 ProjectWrite default to RequireApproval; ScriptWrite, destructive writes, and
 execution default to Deny. `--allow-studio-local-write`, `--allow-project-write`,
@@ -45,7 +49,7 @@ ScriptWrite requires ProjectWrite but implies neither deletion nor execution.
 
 Discovery is the intersection of adapter capability and server policy. `ToolRegistrationPolicy` is the common registration decision. The mock advertises inspection plus selection-write capability but never ProjectWrite or script access. The Studio adapter maps only capabilities returned by `IStudioSessionClient.DescribeSessionAsync`; it never infers support from target tools or request metadata. `script.get_source` requires negotiated `ScriptInspection`. The seven ordinary non-destructive tools require live ProjectWrite plus `--allow-project-write`; `script.create` and `script.set_source` additionally require live ScriptWrite plus `--allow-script-write`. `instance.delete` separately requires `--allow-destructive-write`. Direct invocation repeats the same checks before calling the adapter. MCP request metadata, project data, and the client cannot elevate either side.
 
-The ordinary durable method set is exactly `instance.create`, `instance.delete`, `instance.duplicate`, `instance.reparent`, `instance.set_property`, `project.save`, `studio.undo`, and `studio.redo`. The separate script surface is `script.get_source`, `script.create`, and `script.set_source`. Delete remains the only destructive operation and still requires DestructiveWrite. There is no generic command, reflection, raw journal, filesystem, Play, Luau execution, shell, process, network, credential, trust, or policy mutation route. Writes carry semantic DTOs; clients never supply journal internals or raw engine identities.
+The ordinary durable method set is exactly `instance.create`, `instance.delete`, `instance.duplicate`, `instance.reparent`, `instance.set_property`, `project.save`, `studio.undo`, and `studio.redo`. The separate script surface is `script.get_source`, `script.create`, and `script.set_source`. Delete remains the only ordinary destructive operation and still requires DestructiveWrite. There is no generic command, reflection, raw journal, filesystem, unrestricted Play, arbitrary Luau execution, shell, process, network, credential, trust, or policy mutation route. Writes carry semantic DTOs; clients never supply journal internals or raw engine identities.
 
 Each `StudioSessionClient` represents one negotiated Studio session. Its pipe, session identity, token, capability set, and opaque identity scope are immutable for that adapter lifetime. Studio replacement closes the old endpoint and publishes fresh credentials. The old MCP process continues using only the old in-memory credentials and therefore returns `Unavailable`; only a newly started MCP process given the replacement descriptor can attach.
 
@@ -116,7 +120,7 @@ commit and projection failure; it never reports rollback.
 
 ## Implementations and verification
 
-The deterministic mock project remains unchanged for standalone development and protocol contract tests. The deterministic fake semantic bridge exists only in `Gargantuan.Mcp.Tests` and proves capability intersection, typed validation, errors, conflicts, stale identities, source bounds, shared write concurrency, and cancellation without Studio. Descriptor/client tests cover explicit path validation and cancellation. `Gargantuan.Mcp.LiveStudioSmoke` is the production process proof: official MCP client -> MCP stdio executable -> `StudioSessionClient` -> Studio's production named-pipe host -> live EditorHost. It covers inspection and ProjectWrite, script create/read/set, stale source/project conflicts, diagnostics without execution, shared Undo/Redo, save/reopen persistence, wrong-token and replacement isolation, plus a launch-only post-commit ScriptWrite stall that must return bounded committed-but-projection-unavailable state.
+A partial authenticated pipe fixture exercises the stdio server with synthetic Studio replies. This contract test does not prove live Studio behavior. The deterministic mock project remains unchanged for standalone development and protocol contract tests. The deterministic fake semantic bridge exists only in `Gargantuan.Mcp.Tests` and proves capability intersection, typed validation, errors, conflicts, stale identities, source bounds, shared write concurrency, and cancellation without Studio. Descriptor/client tests cover explicit path validation and cancellation. `Gargantuan.Mcp.LiveStudioSmoke` targets the legacy full ScriptWrite bridge with the following process path. official MCP client -> MCP stdio executable -> `StudioSessionClient` -> Studio's production named-pipe host -> live EditorHost. It covers inspection and ProjectWrite, script create/read/set, stale source/project conflicts, diagnostics without execution, shared Undo/Redo, save/reopen persistence, wrong-token and replacement isolation, plus a launch-only post-commit ScriptWrite stall that must return bounded committed-but-projection-unavailable state.
 
 ## Authority invariant
 
