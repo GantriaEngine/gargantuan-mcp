@@ -42,7 +42,26 @@ Example client configuration:
 
 The default executable uses `MockGargantuanAdapter` and advertises seven read tools. To opt into Studio-local selection write in either mode, append `--allow-studio-local-write` to the server command. Durable ProjectWrite is live-Studio-only and requires `--allow-project-write`. Script mutation additionally requires the independent `--allow-script-write` switch. MCP requests, metadata, adapter data, and project data cannot change these policies.
 
-For an explicitly enabled live Studio session, start Studio with its descriptor option, wait for that exact file to be published, and pass the same absolute path to MCP:
+## Private creator workflow
+
+Launch a qualified Studio pair with project and creator access explicitly enabled.
+Wait until its active project and gateway are ready. Use only its current private descriptor.
+For example, with the matching server already installed on the Studio machine, start the local stdio client process with
+
+```powershell
+.\Gargantuan.Mcp.exe --studio-bridge-descriptor $Descriptor --allow-project-write --allow-creator-write
+```
+
+Use `tools/list`. Expect `creator.action` only when Studio also grants `CreatorWrite`,
+`ProjectWrite` and `CreatorAction`. Start with `{"Operation":"Discover"}`.
+Reuse the resulting `Document` and latest `Revision` as `ExpectedRevision`.
+Use `--allow-destructive-write` separately for `Remove`. The creator grant permits
+Play of the open project's scripts and private packaging. Enable it only for a trusted project.
+See [Creator actions](devdocs/ToolReference.md#creator-actions) for parameters and failure handling.
+
+The following historical example applies to full ScriptWrite bridges. The LUI
+gateway offers a smaller method set. Each Studio build selects its own launch gate.
+
 
 ```powershell
 GargantuanStudio --engine <engine> --project <project> `
@@ -62,8 +81,13 @@ Omit `--allow-studio-local-write` to keep `studio.set_selection` out of discover
 
 ## Current tools
 
+This table describes the maximum tool set across bridges. Check live discovery.
+The LUI gateway restricts ordinary create to empty Parts and Folders, and ordinary
+property writes to native Name. It requires a current positive revision on both.
+
 | Tool | Risk | Default | Purpose |
 | --- | --- | --- | --- |
+| `creator.action` | ProjectWrite + CreatorWrite | separately opt-in | Studio library, placement, lighting, views, gameplay and private packaging |
 | `project.get_info` | Read | enabled | Project, root, schema, adapter and mock-status metadata |
 | `project.list_instances` | Read | enabled | Bounded descendant listing/search |
 | `instance.get` | Read | enabled | Bounded instance details |
@@ -88,7 +112,7 @@ See [ToolReference.md](devdocs/ToolReference.md) for arguments, results, paginat
 
 ## Security model
 
-MCP client input is untrusted. The server owns policy; client identity is not engine authority. Requests are bounded by page size, recursion depth, search count, response bytes, property/string/query/selection sizes, continuation-token length, serialized write size, initial-property count, script UTF-8 bytes/name/diagnostics/analysis time, and concurrency. Adapter exceptions are confined and converted to stable safe errors. ScriptWrite edits source only: there is no arbitrary filesystem path, shell/process or Luau execution, Play/Test, network listener, HTTP, credential, trust-state, or generic command/reflection tool.
+MCP client input is untrusted. The server owns policy; client identity is not engine authority. Requests are bounded by page size, recursion depth, search count, response bytes, property/string/query/selection sizes, continuation-token length, serialized write size, initial-property count, script UTF-8 bytes/name/diagnostics/analysis time, and concurrency. Adapter exceptions are confined and converted to stable safe errors. ScriptWrite edits source only: there is no arbitrary filesystem path, shell/process or arbitrary Luau execution, network listener, HTTP, credential, trust-state, or generic command/reflection tool.
 
 Opaque mock identifiers such as `gtn_workspace_part` are adapter-owned handles, not engine `ObjectId` internals and not path identities. The Studio adapter maps Studio's generation-safe `(Slot, Generation)` identities to session-local opaque `gtn_studio_*` handles without exposing the native representation.
 

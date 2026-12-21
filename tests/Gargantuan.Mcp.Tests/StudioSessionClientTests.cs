@@ -83,7 +83,7 @@ public sealed class StudioSessionClientTests
         if (!OperatingSystem.IsWindows()) return;
         string SafeRoot = CreateTestDirectory();
         string OutsideRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Path.GetTempPath(),
             "GargantuanMcpOutside", Guid.NewGuid().ToString("N"));
         string LinkPath = Path.Combine(SafeRoot, "link");
         Directory.CreateDirectory(OutsideRoot);
@@ -115,8 +115,8 @@ public sealed class StudioSessionClientTests
     private static string CreateTestDirectory()
     {
         string DirectoryPath = Path.Combine(
-            Path.GetTempPath(),
-            "GargantuanMcp", "ClientTests", Guid.NewGuid().ToString("N"));
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "GargantuanMcpTests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(DirectoryPath);
         return DirectoryPath;
     }

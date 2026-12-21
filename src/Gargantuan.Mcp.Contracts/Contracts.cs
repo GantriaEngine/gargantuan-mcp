@@ -42,6 +42,7 @@ public enum AdapterCapability
     ProjectWrite,
     ScriptInspection,
     ScriptWrite,
+    CreatorWrite,
 }
 
 public enum ToolRiskClass
@@ -52,6 +53,7 @@ public enum ToolRiskClass
     ScriptWrite,
     DestructiveWrite,
     Execution,
+    CreatorWrite,
 }
 
 public enum PolicyDecision
@@ -102,7 +104,18 @@ public sealed class GargantuanAdapterException(
     public ScriptCommitState? CommitState { get; } = CommitState;
 }
 
-public sealed record AdapterDescriptor(string Name, string Version, IReadOnlySet<AdapterCapability> Capabilities, bool IsMock);
+public sealed record AdapterDescriptor(string Name, string Version, IReadOnlySet<AdapterCapability> Capabilities, bool IsMock)
+{
+    // Legacy v2 has no method list. It cannot opt into the creator extension.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlySet<string>? SupportedMethods { get; init; }
+    public bool Supports(string Method) => SupportedMethods?.Contains(Method) ?? Method != "CreatorAction";
+}
+
+public sealed record CreatorActionRequest(
+    string Operation, string? Document = null, long? ExpectedRevision = null,
+    string? Key = null, double? X = null, double? Y = null, double? Z = null);
+public sealed record CreatorActionResult(string Document, long Revision, string Operation, JsonElement Data);
 public sealed record ProjectInfo(string ProjectId, string Name, ObjectIdentity RootId, string RootClassName, long Revision, string SchemaVersion, AdapterDescriptor Adapter);
 public sealed record InstanceSummary(ObjectIdentity Id, string Name, string ClassName, ObjectIdentity? ParentId, int Depth);
 public sealed record PropertyValue(string Type, string Value);
@@ -209,6 +222,7 @@ public sealed record ScriptWriteResult(
 public interface IGargantuanAdapter
 {
     AdapterDescriptor Descriptor { get; }
+    Task<CreatorActionResult> CreatorActionAsync(CreatorActionRequest Request, CancellationToken CancellationToken);
     Task<ProjectInfo> GetProjectInfoAsync(CancellationToken CancellationToken);
     Task<PagedResult<InstanceSummary>> ListInstancesAsync(ListInstancesRequest Request, CancellationToken CancellationToken);
     Task<InstanceDetails> GetInstanceAsync(ObjectIdentity Id, CancellationToken CancellationToken);
@@ -235,7 +249,7 @@ public sealed class LocalToolPolicy
     private readonly IReadOnlyDictionary<ToolRiskClass, PolicyDecision> Decisions;
 
     public LocalToolPolicy(bool AllowStudioLocalWrite = false, bool AllowProjectWrite = false,
-        bool AllowDestructiveWrite = false, bool AllowScriptWrite = false)
+        bool AllowDestructiveWrite = false, bool AllowScriptWrite = false, bool AllowCreatorWrite = false)
     {
         Decisions = new Dictionary<ToolRiskClass, PolicyDecision>
         {
@@ -245,6 +259,7 @@ public sealed class LocalToolPolicy
             [ToolRiskClass.ScriptWrite] = AllowScriptWrite ? PolicyDecision.Allow : PolicyDecision.Deny,
             [ToolRiskClass.DestructiveWrite] = AllowDestructiveWrite ? PolicyDecision.Allow : PolicyDecision.Deny,
             [ToolRiskClass.Execution] = PolicyDecision.Deny,
+            [ToolRiskClass.CreatorWrite] = AllowCreatorWrite && AllowProjectWrite ? PolicyDecision.Allow : PolicyDecision.Deny,
         };
     }
 
